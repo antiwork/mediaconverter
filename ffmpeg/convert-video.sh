@@ -80,7 +80,7 @@ if [[ -n "$threads" ]]; then
   input_threads=(-threads "$(( threads < 16 ? threads : 16 ))" -filter_complex_threads "$(( threads < 16 ? threads : 16 ))")
 fi
 
-args=(-hide_banner -nostdin -y "${input_threads[@]}" -i "$input_video" -filter_complex "$filter")
+args=(-hide_banner -nostats -nostdin -y "${input_threads[@]}" -i "$input_video" -filter_complex "$filter")
 for i in "${!renditions[@]}"; do
   IFS=: read -r height kbps crf <<< "${renditions[i]}"
   encoder_threads=()

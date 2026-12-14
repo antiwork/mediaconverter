@@ -95,19 +95,36 @@ func setupPaths(jobID string) (string, string) {
 
 func downloadVideo(job Job, videoPath string) error {
 	log.Printf("[jid: %s] Downloading video\n", job.JobID)
+	start := time.Now()
 
+	var err error
 	if job.Request.VideoURL != "" {
-		return downloadFromURL(job.Request.VideoURL, videoPath)
+		err = downloadFromURL(job.Request.VideoURL, videoPath)
+	} else {
+		err = downloadFromS3(job.Request.S3VideoURI, videoPath)
 	}
-	return downloadFromS3(job.Request.S3VideoURI, videoPath)
+	if err != nil {
+		return err
+	}
+
+	if info, err := os.Stat(videoPath); err == nil {
+		elapsed := time.Since(start).Seconds()
+		log.Printf("[jid: %s] Downloaded %.1f MB in %.1fs (%.1f MB/s)\n", job.JobID, float64(info.Size())/1e6, elapsed, float64(info.Size())/1e6/elapsed)
+	}
+	return nil
 }
 
 func runConversionScript(job Job, inputPath, outputDir string) error {
 	threads, release := acquireEncodeSlot()
 	defer release()
-	log.Printf("[jid: %s] Running conversion script with %d threads...\n", job.JobID, threads)
+	videoSeconds := probeDuration(inputPath)
+	log.Printf("[jid: %s] Running conversion script with %d threads on %.0fs of video...\n", job.JobID, threads, videoSeconds)
+	start := time.Now()
 
-	cmd := exec.Command("./ffmpeg/convert-video.sh")
+	output := &tailBuffer{max: conversionOutputTail}
+	cmd := exec.Command(conversionScript)
+	cmd.Stdout = output
+	cmd.Stderr = output
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("input_video=%s", inputPath),
 		fmt.Sprintf("output_dir=%s", outputDir),
@@ -118,17 +135,24 @@ func runConversionScript(job Job, inputPath, outputDir string) error {
 	)
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to run conversion script: %v", err)
+		return fmt.Errorf("failed to run conversion script: %v: %s", err, output)
 	}
+
+	elapsed := time.Since(start).Seconds()
+	log.Printf("[jid: %s] Encoded %.0fs of video in %.1fs (%.2fx realtime, %d threads)\n", job.JobID, videoSeconds, elapsed, videoSeconds/elapsed, threads)
 	return nil
 }
 
 func uploadHLSFiles(job Job, localDir string) error {
 	log.Printf("[jid: %s] Uploading HLS files\n", job.JobID)
+	start := time.Now()
 
 	if err := uploadToS3(localDir, job.Request.S3HLSDirURI); err != nil {
 		return fmt.Errorf("failed to upload HLS files: %v", err)
 	}
+
+	files, bytes := dirSize(localDir)
+	log.Printf("[jid: %s] Uploaded %d files, %.1f MB, in %.1fs\n", job.JobID, files, float64(bytes)/1e6, time.Since(start).Seconds())
 	return nil
 }
 
