@@ -9,11 +9,13 @@ if [[ -z "$input_video" ]] || [[ -z "$output_dir" ]]; then
     exit 1
 fi
 
-# Each requested rendition as height:video kbps, smallest first, the order index.m3u8 lists them in
+# Each requested rendition as height:max video kbps:CRF, smallest first, the order index.m3u8 lists them in.
+# Without a CRF, the rendition is encoded at its max bitrate. 1080p spends only what the picture needs, up to
+# its max; at 480p and 720p, CRF 23 would spend more than the max bitrate does today.
 renditions=()
-[[ "$hls_480p" == "1" ]] && renditions+=("480:700")
-[[ "$hls_720p" == "1" ]] && renditions+=("720:1000")
-[[ "$hls_1080p" == "1" ]] && renditions+=("1080:4000")
+[[ "$hls_480p" == "1" ]] && renditions+=("480:700:")
+[[ "$hls_720p" == "1" ]] && renditions+=("720:1000:")
+[[ "$hls_1080p" == "1" ]] && renditions+=("1080:4000:23")
 
 if [[ ${#renditions[@]} -eq 0 ]]; then
     echo "Error: At least one of hls_480p, hls_720p, or hls_1080p must be set to 1."
@@ -64,14 +66,16 @@ done
 
 args=(-hide_banner -nostdin -y -i "$input_video" -filter_complex "$filter")
 for i in "${!renditions[@]}"; do
-  height=${renditions[i]%%:*}
-  kbps=${renditions[i]##*:}
+  IFS=: read -r height kbps crf <<< "${renditions[i]}"
+  if [[ -n "$crf" ]]; then
+    rate=(-crf "$crf" -maxrate "${kbps}k" -bufsize "$((kbps * 2))k")
+  else
+    rate=(-b:v "${kbps}k" -maxrate "${kbps}k" -bufsize "${kbps}k")
+  fi
   args+=(
     -map "[video$i]" -map "0:a:0?"
     -c:v libx264
-    -b:v "${kbps}k"
-    -maxrate "${kbps}k"
-    -bufsize "${kbps}k"
+    "${rate[@]}"
     -pix_fmt yuv420p
     -g 60
     -keyint_min 60
