@@ -37,6 +37,13 @@ curl --basic -u $YOUR_API_KEY: -X GET $GRMC_SERVER/status
 
 Returns 200 OK if the server is running and environment variables are set.
 
+## Concurrency
+
+- `MAX_SIMULTANEOUS_JOBS` jobs are worked on at once: downloading, converting or uploading.
+- At most `ENCODE_SLOTS` of them convert at once (a quarter of the CPUs by default). Set `MAX_SIMULTANEOUS_JOBS` a little higher than `ENCODE_SLOTS`, so the next sources download while the slots are busy.
+- Each conversion gets a share of the CPUs among the conversions running, between 4 and 32 threads.
+- A job fails right away if `DATA_DIR` has less than `MIN_FREE_DISK_GB` (100 by default) free.
+
 ## Restarts
 
 Every accepted job is saved under `DATA_DIR` (`/data` by default) until its callback is delivered, and source videos and HLS output are written there too. After a restart, jobs that hadn't finished start again from the beginning, and finished jobs get their callback sent again. Mount `DATA_DIR` from the host so it outlives the container. During a deploy, the new container accepts jobs right away but doesn't start any until the old one exits.
