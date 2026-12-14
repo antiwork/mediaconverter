@@ -66,8 +66,11 @@ filter="[0:V:0]split=${#renditions[@]}"
 for i in "${!renditions[@]}"; do
   filter+="[split$i]"
 done
+# A rendition's size applies to the source's short side, so a portrait video isn't shrunk to fit a landscape
+# height, and a source smaller than the rendition isn't upscaled.
 for i in "${!renditions[@]}"; do
-  filter+=";[split$i]scale=-2:${renditions[i]%%:*}[video$i]"
+  size=${renditions[i]%%:*}
+  filter+=";[split$i]scale=w='if(gte(iw,ih),-2,trunc(min($size,iw)/2)*2)':h='if(gte(iw,ih),trunc(min($size,ih)/2)*2,-2)'[video$i]"
 done
 
 args=(-hide_banner -nostdin -y -i "$input_video" -filter_complex "$filter")
