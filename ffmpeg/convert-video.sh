@@ -36,8 +36,14 @@ complete_master_playlist() {
     return 1
   fi
 
+  # ffmpeg doesn't write FRAME-RATE, so read it from the rendition's first segment
+  frame_rate=$(ffprobe -v error -probesize 20M -analyzeduration 20M -select_streams v:0 -show_entries stream=avg_frame_rate -of csv=p=0 "$output_dir/index_${height}p_00000.ts" | head -1 | awk -F/ '$2 > 0 { printf "%.3f", $1 / $2 }')
+  attributes=""
+  if [[ -n "$frame_rate" ]]; then
+    attributes=",FRAME-RATE=$frame_rate"
+  fi
+
   # ffmpeg 8 writes a measured AVERAGE-BANDWIDTH; older versions get an estimate of 75% of peak
-  attributes=",FRAME-RATE=30.000"
   if ! grep -q 'AVERAGE-BANDWIDTH=' "$output_dir/master_${height}p.m3u8"; then
     attributes=",AVERAGE-BANDWIDTH=$(($current_bandwidth * 75 / 100))$attributes"
   fi
@@ -77,13 +83,14 @@ for i in "${!renditions[@]}"; do
     -c:v libx264
     "${rate[@]}"
     -pix_fmt yuv420p
+    -force_key_frames "expr:gte(t,n_forced*2)"
     -g 60
     -keyint_min 60
     -sc_threshold 0
     -refs 3
     -profile:v main
     -x264-params "aq-mode=2:qpmin=0:qpmax=51:me=umh:subme=7:bframes=0"
-    -r 30
+    -fpsmax 30
     -c:a aac
     -b:a 128k
     -ac 2
