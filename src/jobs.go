@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -29,9 +29,7 @@ var MaxSimultaneousJobs int
 
 var callbackClient = &http.Client{Timeout: 30 * time.Second}
 
-var JobQueue chan Job
-var RunningJobs = map[string]Job{}
-var JobMutex sync.Mutex
+var jobs *jobQueue
 
 func init() {
 	if envMaxSimultaneousJobs := os.Getenv("MAX_SIMULTANEOUS_JOBS"); envMaxSimultaneousJobs != "" {
@@ -40,7 +38,6 @@ func init() {
 		if err != nil {
 			log.Fatalf("Error: converting MAX_SIMULTANEOUS_JOBS to int: %v", err)
 		}
-		JobQueue = make(chan Job, MaxSimultaneousJobs)
 	} else {
 		log.Fatalf("Error: MAX_SIMULTANEOUS_JOBS is not set")
 	}
@@ -51,15 +48,14 @@ func init() {
 }
 
 func jobWorker() {
-	for job := range JobQueue {
-		processJob(job)
+	for {
+		processJob(jobs.next())
 	}
 }
 
 func processJob(job Job) {
 	log.Printf("[jid: %s] Processing job (%s)\n", job.JobID, job.Request.S3VideoURI)
 
-	updateJobStatus(job, "processing")
 	videoPath, HLSDir := setupPaths(job.JobID)
 
 	if err := createTempDirectory(videoPath); err != nil {
@@ -87,15 +83,9 @@ func processJob(job Job) {
 	log.Printf("[jid: %s] Finished processing successfully\n", job.JobID)
 }
 
-func updateJobStatus(job Job, status string) {
-	JobMutex.Lock()
-	defer JobMutex.Unlock()
-	job.Status = status
-	RunningJobs[job.JobID] = job
-}
-
 func setupPaths(jobID string) (string, string) {
-	return fmt.Sprintf("/tmp/%s/in/video", jobID), fmt.Sprintf("/tmp/%s/out", jobID)
+	dir := jobs.jobWorkDir(jobID)
+	return filepath.Join(dir, "in", "video"), filepath.Join(dir, "out")
 }
 
 func downloadVideo(job Job, videoPath string) error {
@@ -135,30 +125,24 @@ func uploadHLSFiles(job Job, localDir string) error {
 }
 
 func finishJobSuccessfully(job Job) {
-	finishJob(job, "success", "")
+	jobs.finish(job, "success", "")
 }
 
 func handleJobFailure(job Job, errorMsg string) {
 	log.Printf("[jid: %s] Job failed. Error: %s\n", job.JobID, errorMsg)
 
-	finishJob(job, "failure", errorMsg)
+	jobs.finish(job, "failure", errorMsg)
 }
 
-// Callback retries can sleep for over 20 minutes, so they don't hold the worker or the job's files.
-func finishJob(job Job, status string, message string) {
-	cleanUpJob(job)
-	go postToCallback(job, status, message)
-}
-
-func postToCallback(job Job, status string, message string) {
+func postToCallback(job Job) {
 	log.Printf("[jid: %s] Posting callback...\n", job.JobID)
 
 	var payload = map[string]interface{}{}
 	payload["id"] = job.Request.ID
 	payload["job_id"] = job.JobID
-	payload["status"] = status
-	if status != "success" {
-		payload["message"] = message
+	payload["status"] = job.Status
+	if job.Status != "success" {
+		payload["message"] = job.ErrorMsg
 	}
 
 	jsonPayload, _ := json.Marshal(payload)
@@ -205,11 +189,4 @@ func sendCallback(callbackURL string, payload []byte, signature string) error {
 		return fmt.Errorf("unexpected response: %s", resp.Status)
 	}
 	return nil
-}
-
-func cleanUpJob(job Job) {
-	os.RemoveAll("/tmp/" + job.JobID)
-	JobMutex.Lock()
-	delete(RunningJobs, job.JobID)
-	JobMutex.Unlock()
 }
