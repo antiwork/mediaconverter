@@ -58,6 +58,11 @@ func processJob(job Job) {
 
 	videoPath, HLSDir := setupPaths(job.JobID)
 
+	if err := checkFreeDisk(jobs.workDir); err != nil {
+		handleJobFailure(job, err.Error())
+		return
+	}
+
 	if err := createTempDirectory(videoPath); err != nil {
 		handleJobFailure(job, err.Error())
 		return
@@ -98,12 +103,15 @@ func downloadVideo(job Job, videoPath string) error {
 }
 
 func runConversionScript(job Job, inputPath, outputDir string) error {
-	log.Printf("[jid: %s] Running conversion script...\n", job.JobID)
+	threads, release := acquireEncodeSlot()
+	defer release()
+	log.Printf("[jid: %s] Running conversion script with %d threads...\n", job.JobID, threads)
 
 	cmd := exec.Command("./ffmpeg/convert-video.sh")
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("input_video=%s", inputPath),
 		fmt.Sprintf("output_dir=%s", outputDir),
+		fmt.Sprintf("threads=%d", threads),
 		fmt.Sprintf("hls_480p=%d", boolToInt(slices.Contains(job.Request.Presets, "hls_480p"))),
 		fmt.Sprintf("hls_720p=%d", boolToInt(slices.Contains(job.Request.Presets, "hls_720p"))),
 		fmt.Sprintf("hls_1080p=%d", boolToInt(slices.Contains(job.Request.Presets, "hls_1080p"))),

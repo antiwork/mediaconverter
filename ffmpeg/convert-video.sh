@@ -73,9 +73,22 @@ for i in "${!renditions[@]}"; do
   filter+=";[split$i]scale=w='if(gte(iw,ih),-2,trunc(min($size,iw)/2)*2)':h='if(gte(iw,ih),trunc(min($size,ih)/2)*2,-2)'[video$i]"
 done
 
-args=(-hide_banner -nostdin -y -i "$input_video" -filter_complex "$filter")
+# GRMC sets threads from how many encodes are running. Without it, ffmpeg sizes everything to the whole machine.
+input_threads=()
+if [[ -n "$threads" ]]; then
+  # Decoding and scaling gain little past 16 threads.
+  input_threads=(-threads "$(( threads < 16 ? threads : 16 ))" -filter_complex_threads "$(( threads < 16 ? threads : 16 ))")
+fi
+
+args=(-hide_banner -nostdin -y "${input_threads[@]}" -i "$input_video" -filter_complex "$filter")
 for i in "${!renditions[@]}"; do
   IFS=: read -r height kbps crf <<< "${renditions[i]}"
+  encoder_threads=()
+  if [[ -n "$threads" ]]; then
+    # x264's own limit when it picks threads: 2 rows of 16 pixels per thread
+    row_limit=$(( (height + 15) / 16 / 2 ))
+    encoder_threads=(-threads "$(( threads < row_limit ? threads : row_limit ))")
+  fi
   if [[ -n "$crf" ]]; then
     rate=(-crf "$crf" -maxrate "${kbps}k" -bufsize "$((kbps * 2))k")
   else
@@ -84,6 +97,7 @@ for i in "${!renditions[@]}"; do
   args+=(
     -map "[video$i]" -map "0:a:0?"
     -c:v libx264
+    "${encoder_threads[@]}"
     "${rate[@]}"
     -pix_fmt yuv420p
     -force_key_frames "expr:gte(t,n_forced*2)"
