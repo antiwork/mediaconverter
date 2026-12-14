@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -51,6 +52,24 @@ func TestHandleUpFailsWithoutAUsableAPIKey(t *testing.T) {
 		handleUp(w, httptest.NewRequest("GET", "/up", nil))
 		if w.Code != want {
 			t.Fatalf("API_KEY=%q: got %d, want %d", apiKey, w.Code, want)
+		}
+	}
+}
+
+func TestHandleConvertAnswersTooManyRequestsWhenTheQueueIsFull(t *testing.T) {
+	t.Setenv("API_KEY", "key")
+	original := jobs
+	jobs = startTestQueue(t, t.TempDir(), 1)
+	t.Cleanup(func() { jobs = original })
+
+	body := `{"id": "1", "s3_video_uri": "s3://bucket/video.mp4", "s3_hls_dir_uri": "s3://bucket/hls/", "presets": ["hls_480p"], "callback_url": "https://example.com/callback"}`
+	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		r := httptest.NewRequest("POST", "/convert", strings.NewReader(body))
+		r.SetBasicAuth("key", "")
+		w := httptest.NewRecorder()
+		handleConvert(w, r)
+		if w.Code != want {
+			t.Fatalf("got %d, want %d", w.Code, want)
 		}
 	}
 }

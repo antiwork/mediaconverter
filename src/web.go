@@ -4,12 +4,11 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -107,14 +106,19 @@ func handleConvert(w http.ResponseWriter, r *http.Request) {
 		StartTime: time.Now(),
 	}
 
-	select {
-	case JobQueue <- job:
-		log.Printf("Job queued: %s\n", jobID)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"job_id": jobID})
-	default:
-		http.Error(w, "Too many jobs processing, please try again later", http.StatusTooManyRequests)
+	if err := jobs.add(job); err != nil {
+		if errors.Is(err, errQueueFull) {
+			http.Error(w, "Too many jobs queued, please try again later", http.StatusTooManyRequests)
+			return
+		}
+		log.Printf("Failed to queue job %s: %v\n", jobID, err)
+		http.Error(w, "Failed to queue the job", http.StatusInternalServerError)
+		return
 	}
+
+	log.Printf("Job queued: %s\n", jobID)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"job_id": jobID})
 }
 
 // Handler for GET /status
@@ -125,14 +129,11 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 
-	JobMutex.Lock()
-	jobs := slices.AppendSeq([]Job{}, maps.Values(RunningJobs))
-	JobMutex.Unlock()
-
-	response := map[string][]Job{
-		"running_jobs": jobs,
-	}
-	json.NewEncoder(w).Encode(response)
+	running, queued := jobs.snapshot()
+	json.NewEncoder(w).Encode(map[string]any{
+		"running_jobs": running,
+		"queued_jobs":  queued,
+	})
 }
 
 func handleUp(w http.ResponseWriter, r *http.Request) {

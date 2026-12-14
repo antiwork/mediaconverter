@@ -7,3 +7,4 @@ config/deploy.yml
 /mediaconverter
 
 /local-testing
+/src/gumroad-mediaconverter
