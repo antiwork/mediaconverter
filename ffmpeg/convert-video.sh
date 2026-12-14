@@ -9,15 +9,16 @@ if [[ -z "$input_video" ]] || [[ -z "$output_dir" ]]; then
     exit 1
 fi
 
-# Ensure at least one of the hls_480p, hls_720p, or hls_1080p is set to 1
-if [[ "$hls_480p" != "1" && "$hls_720p" != "1" && "$hls_1080p" != "1" ]]; then
+# Each requested rendition as height:video kbps, smallest first, the order index.m3u8 lists them in
+renditions=()
+[[ "$hls_480p" == "1" ]] && renditions+=("480:700")
+[[ "$hls_720p" == "1" ]] && renditions+=("720:1000")
+[[ "$hls_1080p" == "1" ]] && renditions+=("1080:4000")
+
+if [[ ${#renditions[@]} -eq 0 ]]; then
     echo "Error: At least one of hls_480p, hls_720p, or hls_1080p must be set to 1."
     exit 1
 fi
-
-# Export input_video and output_dir to be accessible in the preset scripts
-export input_video
-export output_dir
 
 # Create the output directory if it doesn't exist
 mkdir -p "$output_dir"
@@ -52,34 +53,57 @@ complete_master_playlist() {
   fi
 }
 
-# Initialize the master playlist content
-master_playlist_content="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS"
+# One ffmpeg decodes the source once and encodes every rendition from it.
+filter="[0:V:0]split=${#renditions[@]}"
+for i in "${!renditions[@]}"; do
+  filter+="[split$i]"
+done
+for i in "${!renditions[@]}"; do
+  filter+=";[split$i]scale=-2:${renditions[i]%%:*}[video$i]"
+done
 
-# Process 480p if requested
-if [[ "$hls_480p" == "1" ]]; then
-  echo "Processing 480p..."
-  bash "$(dirname "$0")/presets/hls_480p.sh"
-  complete_master_playlist "480"
-  master_playlist_content+="\n$(tail -n 3 "$output_dir/master_480p.m3u8")"
-fi
+args=(-hide_banner -nostdin -y -i "$input_video" -filter_complex "$filter")
+for i in "${!renditions[@]}"; do
+  height=${renditions[i]%%:*}
+  kbps=${renditions[i]##*:}
+  args+=(
+    -map "[video$i]" -map "0:a:0?"
+    -c:v libx264
+    -b:v "${kbps}k"
+    -maxrate "${kbps}k"
+    -bufsize "${kbps}k"
+    -pix_fmt yuv420p
+    -g 60
+    -keyint_min 60
+    -sc_threshold 0
+    -refs 3
+    -profile:v main
+    -x264-params "aq-mode=2:qpmin=0:qpmax=51:me=umh:subme=7:bframes=0"
+    -r 30
+    -c:a aac
+    -b:a 128k
+    -ac 2
+    -ar 44100
+    -f hls
+    -hls_time 9
+    -hls_list_size 0
+    -hls_segment_type mpegts
+    -master_pl_name "master_${height}p.m3u8"
+    -hls_segment_filename "$output_dir/index_${height}p_%05d.ts"
+    "$output_dir/index_${height}p.m3u8"
+  )
+done
 
-# Process 720p if requested
-if [[ "$hls_720p" == "1" ]]; then
-  echo "Processing 720p..."
-  bash "$(dirname "$0")/presets/hls_720p.sh"
-  complete_master_playlist "720"
-  master_playlist_content+="\n$(tail -n 3 "$output_dir/master_720p.m3u8")"
-fi
-
-# Process 1080p if requested
-if [[ "$hls_1080p" == "1" ]]; then
-  echo "Processing 1080p..."
-  bash "$(dirname "$0")/presets/hls_1080p.sh"
-  complete_master_playlist "1080"
-  master_playlist_content+="\n$(tail -n 3 "$output_dir/master_1080p.m3u8")"
-fi
+echo "Encoding ${renditions[*]}..."
+ffmpeg "${args[@]}"
 
 # Write the combined master playlist to index.m3u8 in the output directory
+master_playlist_content="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS"
+for rendition in "${renditions[@]}"; do
+  height=${rendition%%:*}
+  complete_master_playlist "$height"
+  master_playlist_content+="\n$(tail -n 3 "$output_dir/master_${height}p.m3u8")"
+done
 echo -e "$master_playlist_content" > "$output_dir/index.m3u8"
 
 echo "Master playlist created at $output_dir/index.m3u8"
